@@ -6,7 +6,7 @@ class ApiService {
   // FLASK SERVER
   // ============================================================
 
-  static const String baseUrl = 'http://10.93.182.19:5000';
+  static const String baseUrl = 'https://ai-detector-api-4w5f.onrender.com';
 
   // ============================================================
   // PREDICT
@@ -81,6 +81,60 @@ class ApiService {
 
   static Future<Map<String, dynamic>> predictCode(String code) async {
     return predict(code, 'code');
+  }
+
+  // ============================================================
+  // GRAMMAR CHECK (text mode only)
+  // ============================================================
+  //
+  // Calls the backend's /grammar-check route, which proxies
+  // LanguageTool and returns a list of flagged spans:
+  //   { offset, length, message, replacements }
+  //
+  // ============================================================
+
+  static Future<List<Map<String, dynamic>>> checkGrammar(String text) async {
+    final url = Uri.parse('$baseUrl/grammar-check');
+
+    try {
+      final response = await http
+          .post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'text': text}),
+          )
+          .timeout(const Duration(seconds: 30));
+
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+
+        if (decoded is Map<String, dynamic> && decoded['matches'] is List) {
+          return List<Map<String, dynamic>>.from(decoded['matches']);
+        }
+
+        throw Exception('Invalid response from server.');
+      }
+
+      try {
+        final errorData = jsonDecode(response.body);
+
+        if (errorData is Map<String, dynamic>) {
+          final message = errorData['error']?.toString();
+
+          if (message != null && message.isNotEmpty) {
+            throw Exception(message);
+          }
+        }
+      } catch (e) {
+        if (e is Exception && !e.toString().contains('FormatException')) {
+          rethrow;
+        }
+      }
+
+      throw Exception('Server returned HTTP ${response.statusCode}.');
+    } catch (e) {
+      throw Exception('Could not check grammar: $e');
+    }
   }
 
   // ============================================================

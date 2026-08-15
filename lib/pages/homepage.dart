@@ -2,6 +2,8 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import '../services/api_service.dart';
 
 class HomePage extends StatefulWidget {
@@ -86,6 +88,22 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   final TextEditingController _inputController = TextEditingController();
 
   // ============================================================
+  // OCR (photo -> text)
+  // ============================================================
+
+  final ImagePicker _picker = ImagePicker();
+
+  bool _isExtractingText = false;
+
+  // ============================================================
+  // GRAMMAR CHECK (text mode only)
+  // ============================================================
+
+  bool _isCheckingGrammar = false;
+  bool _hasCheckedGrammar = false;
+  List<Map<String, dynamic>> _grammarIssues = [];
+
+  // ============================================================
   // ANIMATION
   // ============================================================
 
@@ -144,7 +162,13 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   }
 
   void _onInputChanged() {
-    setState(() {});
+    setState(() {
+      // Any edit invalidates previous grammar-check offsets.
+      if (_hasCheckedGrammar) {
+        _hasCheckedGrammar = false;
+        _grammarIssues = [];
+      }
+    });
   }
 
   // ============================================================
@@ -247,6 +271,125 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   }
 
   // ============================================================
+  // OCR — CAPTURE / ATTACH PHOTO -> EXTRACT TEXT
+  // ============================================================
+
+  Future<void> _pickImageAndExtractText(ImageSource source) async {
+    XFile? picked;
+
+    try {
+      picked = await _picker.pickImage(source: source, imageQuality: 90);
+    } catch (e) {
+      _showMessage('Could not open the camera or gallery.');
+
+      debugPrint('IMAGE PICK ERROR: $e');
+
+      return;
+    }
+
+    if (picked == null) return;
+
+    setState(() {
+      _isExtractingText = true;
+    });
+
+    final textRecognizer = TextRecognizer(script: TextRecognitionScript.latin);
+
+    try {
+      final inputImage = InputImage.fromFilePath(picked.path);
+
+      final RecognizedText recognizedText = await textRecognizer.processImage(
+        inputImage,
+      );
+
+      final extracted = recognizedText.text.trim();
+
+      if (!mounted) return;
+
+      if (extracted.isEmpty) {
+        setState(() {
+          _isExtractingText = false;
+        });
+
+        _showMessage('No readable text was found in that photo.');
+
+        return;
+      }
+
+      setState(() {
+        final current = _inputController.text;
+
+        _inputController.text = current.isEmpty
+            ? extracted
+            : '$current\n$extracted';
+
+        _inputController.selection = TextSelection.collapsed(
+          offset: _inputController.text.length,
+        );
+
+        _isExtractingText = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        _isExtractingText = false;
+      });
+
+      _showMessage('Could not extract text from that photo.');
+
+      debugPrint('OCR ERROR: $e');
+    } finally {
+      await textRecognizer.close();
+    }
+  }
+
+  // ============================================================
+  // GRAMMAR CHECK — text mode only. Sends the current text to
+  // the backend, which proxies LanguageTool and returns a list
+  // of flagged spans (offset/length) with messages + fixes.
+  // ============================================================
+
+  Future<void> _checkGrammar() async {
+    final text = _inputController.text.trim();
+
+    if (text.isEmpty) {
+      _showMessage('Please enter some text to check.');
+
+      return;
+    }
+
+    setState(() {
+      _isCheckingGrammar = true;
+    });
+
+    try {
+      final matches = await ApiService.checkGrammar(text);
+
+      if (!mounted) return;
+
+      setState(() {
+        _grammarIssues = matches;
+        _hasCheckedGrammar = true;
+        _isCheckingGrammar = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        _isCheckingGrammar = false;
+      });
+
+      _showMessage(
+        'Could not check grammar.\n'
+        'Please make sure the AI detector server is running.',
+      );
+
+      debugPrint('GRAMMAR CHECK ERROR: $e');
+    }
+  }
+
+  // ============================================================
   // CLEAR
   // ============================================================
 
@@ -258,6 +401,9 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
       _decisionScore = null;
       _humanPercentage = null;
       _aiPercentage = null;
+
+      _hasCheckedGrammar = false;
+      _grammarIssues = [];
     });
   }
 
@@ -275,6 +421,9 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
       _decisionScore = null;
       _humanPercentage = null;
       _aiPercentage = null;
+
+      _hasCheckedGrammar = false;
+      _grammarIssues = [];
 
       _inputController.clear();
     });
@@ -678,6 +827,61 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
                             ),
 
                             // ------------------------------------
+                            // OCR TOOLBAR — capture or attach a
+                            // photo and auto-extract its text.
+                            // ------------------------------------
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(18, 10, 18, 0),
+                              child: Row(
+                                children: [
+                                  _ocrButton(
+                                    icon: Icons.photo_camera_outlined,
+                                    label: 'Camera',
+                                    onTap: _isExtractingText
+                                        ? null
+                                        : () => _pickImageAndExtractText(
+                                            ImageSource.camera,
+                                          ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  _ocrButton(
+                                    icon: Icons.image_outlined,
+                                    label: 'Gallery',
+                                    onTap: _isExtractingText
+                                        ? null
+                                        : () => _pickImageAndExtractText(
+                                            ImageSource.gallery,
+                                          ),
+                                  ),
+                                  const Spacer(),
+                                  if (_isExtractingText)
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const SizedBox(
+                                          width: 13,
+                                          height: 13,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: _accent,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          'Extracting text...',
+                                          style: _body(
+                                            size: 11.5,
+                                            weight: FontWeight.w600,
+                                            color: _accent,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                ],
+                              ),
+                            ),
+
+                            // ------------------------------------
                             // INPUT
                             // ------------------------------------
                             TextField(
@@ -827,6 +1031,35 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
                             : const SizedBox.shrink(key: ValueKey('empty')),
                       ),
 
+                      // ==========================================
+                      // GRAMMAR CHECK (revealed after an AI-text
+                      // result, below the interpretation)
+                      // ==========================================
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 400),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeIn,
+                        transitionBuilder: (child, anim) => FadeTransition(
+                          opacity: anim,
+                          child: SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0, 0.05),
+                              end: Offset.zero,
+                            ).animate(anim),
+                            child: child,
+                          ),
+                        ),
+                        child: (hasResult && !isCode && _hasCheckedGrammar)
+                            ? Padding(
+                                key: const ValueKey('grammar'),
+                                padding: const EdgeInsets.only(top: 16),
+                                child: _buildGrammarCard(),
+                              )
+                            : const SizedBox.shrink(
+                                key: ValueKey('no-grammar'),
+                              ),
+                      ),
+
                       const SizedBox(height: 28),
 
                       // ==========================================
@@ -877,6 +1110,45 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
           gradient: RadialGradient(
             colors: [color.withOpacity(opacity), color.withOpacity(0.0)],
           ),
+        ),
+      ),
+    );
+  }
+
+  // ============================================================
+  // OCR BUTTON (camera / gallery chip)
+  // ============================================================
+
+  Widget _ocrButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback? onTap,
+  }) {
+    final bool disabled = onTap == null;
+
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: _accent.withOpacity(disabled ? 0.05 : 0.10),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: _accent.withOpacity(disabled ? 0.18 : 0.4)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13, color: disabled ? _inkMuted : _accent),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: _body(
+                size: 11.5,
+                weight: FontWeight.w700,
+                color: disabled ? _inkMuted : _accent,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1074,6 +1346,58 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
               ],
             ),
           ),
+
+          // ------------------------------------------------------
+          // CHECK GRAMMAR — text detection only. Lets the user
+          // follow up the AI verdict with a grammar pass.
+          // ------------------------------------------------------
+          if (_selectedType == 'text') ...[
+            const SizedBox(height: 14),
+            _AnimatedPressable(
+              onTap: _isCheckingGrammar ? null : _checkGrammar,
+              child: _glassPanel(
+                radius: 14,
+                fillOpacity: _isCheckingGrammar ? 0.05 : 0.09,
+                borderColor: _accent,
+                borderOpacity: 0.4,
+                child: SizedBox(
+                  height: 46,
+                  child: Center(
+                    child: _isCheckingGrammar
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.2,
+                              color: _accent,
+                            ),
+                          )
+                        : Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(
+                                Icons.spellcheck_rounded,
+                                size: 17,
+                                color: _accent,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                _hasCheckedGrammar
+                                    ? 'Recheck Grammar'
+                                    : 'Check Grammar',
+                                style: _body(
+                                  size: 14,
+                                  weight: FontWeight.w700,
+                                  color: _accent,
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1104,6 +1428,266 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
       return "This one's a close call — the $subject shows mixed signals, "
           "leaning slightly toward $verdict.";
     }
+  }
+
+  // ============================================================
+  // GRAMMAR CARD
+  // ============================================================
+
+  Widget _buildGrammarCard() {
+    final text = _inputController.text;
+
+    final hasIssues = _grammarIssues.isNotEmpty;
+
+    return _glassPanel(
+      radius: 20,
+      fillOpacity: 0.06,
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // ----------------------------------------------------
+          // HEADER
+          // ----------------------------------------------------
+          Row(
+            children: [
+              const Icon(Icons.spellcheck_rounded, size: 17, color: _accent),
+              const SizedBox(width: 8),
+              Text(
+                'Grammar Check',
+                style: _display(size: 16, weight: FontWeight.w700),
+              ),
+              const Spacer(),
+              if (hasIssues)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _aiColor.withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: _aiColor.withOpacity(0.4)),
+                  ),
+                  child: Text(
+                    '${_grammarIssues.length} '
+                    '${_grammarIssues.length == 1 ? 'issue' : 'issues'}',
+                    style: _body(
+                      size: 11,
+                      weight: FontWeight.w700,
+                      color: _aiColor,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+
+          const SizedBox(height: 14),
+
+          // ----------------------------------------------------
+          // NO ISSUES
+          // ----------------------------------------------------
+          if (!hasIssues)
+            Row(
+              children: [
+                Icon(
+                  Icons.check_circle_outline_rounded,
+                  size: 17,
+                  color: _humanColor,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    "No grammar issues found — this text reads clean.",
+                    style: _body(size: 13, color: _ink.withOpacity(0.85)),
+                  ),
+                ),
+              ],
+            )
+          else ...[
+            // --------------------------------------------------
+            // HIGHLIGHTED TEXT PREVIEW
+            // --------------------------------------------------
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.white.withOpacity(0.035),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.white.withOpacity(0.08)),
+              ),
+              child: RichText(
+                text: TextSpan(
+                  children: _buildHighlightedSpans(text, _grammarIssues),
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            // --------------------------------------------------
+            // ISSUE LIST
+            // --------------------------------------------------
+            ..._grammarIssues.map((issue) => _grammarIssueRow(text, issue)),
+          ],
+        ],
+      ),
+    );
+  }
+
+  // ============================================================
+  // HIGHLIGHTED SPANS
+  // ============================================================
+  // Splits the original text around each flagged offset/length
+  // pair so the problem phrase can be underlined/tinted inline.
+
+  List<TextSpan> _buildHighlightedSpans(
+    String text,
+    List<Map<String, dynamic>> issues,
+  ) {
+    final baseStyle = _body(
+      size: 13.5,
+      weight: FontWeight.w400,
+      color: _ink.withOpacity(0.9),
+      height: 1.6,
+    );
+
+    final sorted = [...issues]
+      ..sort(
+        (a, b) =>
+            ((a['offset'] as num?) ?? 0).compareTo((b['offset'] as num?) ?? 0),
+      );
+
+    final spans = <TextSpan>[];
+
+    int cursor = 0;
+
+    for (final issue in sorted) {
+      final offset = ((issue['offset'] as num?) ?? 0).toInt();
+
+      final length = ((issue['length'] as num?) ?? 0).toInt();
+
+      if (offset < cursor || offset >= text.length || length <= 0) continue;
+
+      final end = (offset + length).clamp(0, text.length);
+
+      if (offset > cursor) {
+        spans.add(
+          TextSpan(text: text.substring(cursor, offset), style: baseStyle),
+        );
+      }
+
+      spans.add(
+        TextSpan(
+          text: text.substring(offset, end),
+          style: baseStyle.copyWith(
+            color: _aiColor,
+            fontWeight: FontWeight.w700,
+            backgroundColor: _aiColor.withOpacity(0.14),
+            decoration: TextDecoration.underline,
+            decorationColor: _aiColor,
+            decorationStyle: TextDecorationStyle.wavy,
+          ),
+        ),
+      );
+
+      cursor = end;
+    }
+
+    if (cursor < text.length) {
+      spans.add(TextSpan(text: text.substring(cursor), style: baseStyle));
+    }
+
+    if (spans.isEmpty) {
+      spans.add(TextSpan(text: text, style: baseStyle));
+    }
+
+    return spans;
+  }
+
+  // ============================================================
+  // GRAMMAR ISSUE ROW
+  // ============================================================
+
+  Widget _grammarIssueRow(String text, Map<String, dynamic> issue) {
+    final offset = ((issue['offset'] as num?) ?? 0).toInt();
+
+    final length = ((issue['length'] as num?) ?? 0).toInt();
+
+    final end = (offset + length).clamp(0, text.length);
+
+    final phrase = (offset >= 0 && offset < text.length && end > offset)
+        ? text.substring(offset, end)
+        : '';
+
+    final message = (issue['message'] as String?) ?? 'Possible issue.';
+
+    final replacements =
+        (issue['replacements'] as List?)
+            ?.whereType<String>()
+            .take(3)
+            .toList() ??
+        const <String>[];
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white.withOpacity(0.035),
+        borderRadius: BorderRadius.circular(13),
+        border: Border(left: BorderSide(color: _aiColor, width: 3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (phrase.isNotEmpty)
+            Text(
+              '"$phrase"',
+              style: _body(size: 13, weight: FontWeight.w700, color: _aiColor),
+            ),
+          const SizedBox(height: 4),
+          Text(
+            message,
+            style: _body(
+              size: 12.5,
+              weight: FontWeight.w500,
+              color: _inkMuted,
+              height: 1.4,
+            ),
+          ),
+          if (replacements.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: replacements
+                  .map(
+                    (r) => Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _humanColor.withOpacity(0.12),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: _humanColor.withOpacity(0.4)),
+                      ),
+                      child: Text(
+                        r,
+                        style: _body(
+                          size: 11.5,
+                          weight: FontWeight.w700,
+                          color: _humanColor,
+                        ),
+                      ),
+                    ),
+                  )
+                  .toList(),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   // ============================================================
