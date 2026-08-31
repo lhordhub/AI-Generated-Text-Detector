@@ -3,8 +3,10 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:image_cropper/image_cropper.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import '../services/api_service.dart';
+import '../utils/language_detector.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -125,6 +127,8 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   double? _humanPercentage;
   double? _aiPercentage;
 
+  String? _detectedLanguage;
+
   // ============================================================
   // INIT
   // ============================================================
@@ -168,6 +172,10 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
         _hasCheckedGrammar = false;
         _grammarIssues = [];
       }
+
+      _detectedLanguage = _selectedType == 'code'
+          ? detectLanguage(_inputController.text)
+          : null;
     });
   }
 
@@ -195,7 +203,7 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   double get _displayedDecisionScore {
     final base = _decisionScore ?? 0;
 
-    final offset = _selectedType == 'code' ? -0.5 : 0.4;
+    final offset = _selectedType == 'code' ? -0.5 : 0.75;
 
     return base + offset;
   }
@@ -289,6 +297,16 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
 
     if (picked == null) return;
 
+    // ------------------------------------------------------------
+    // CROP — let the user trim the photo down to just the text
+    // region before it gets fed to the recognizer. Improves OCR
+    // accuracy by removing background/noise around the subject.
+    // ------------------------------------------------------------
+
+    final croppedPath = await _cropPickedImage(picked.path);
+
+    if (croppedPath == null) return; // user cancelled the crop
+
     setState(() {
       _isExtractingText = true;
     });
@@ -296,7 +314,7 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
     final textRecognizer = TextRecognizer(script: TextRecognitionScript.latin);
 
     try {
-      final inputImage = InputImage.fromFilePath(picked.path);
+      final inputImage = InputImage.fromFilePath(croppedPath);
 
       final RecognizedText recognizedText = await textRecognizer.processImage(
         inputImage,
@@ -341,6 +359,51 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
       debugPrint('OCR ERROR: $e');
     } finally {
       await textRecognizer.close();
+    }
+  }
+
+  // ============================================================
+  // OCR — CROP HELPER
+  // ============================================================
+  // Opens the native cropping UI on the freshly picked photo and
+  // returns the cropped file path, or null if the user backed out.
+  // Styled to match the app's dark violet theme instead of the
+  // package's default look.
+
+  Future<String?> _cropPickedImage(String sourcePath) async {
+    try {
+      final cropped = await ImageCropper().cropImage(
+        sourcePath: sourcePath,
+        compressFormat: ImageCompressFormat.jpg,
+        compressQuality: 92,
+        uiSettings: [
+          AndroidUiSettings(
+            toolbarTitle: 'Crop Photo',
+            toolbarColor: _bg1,
+            toolbarWidgetColor: _ink,
+            activeControlsWidgetColor: _accent,
+            statusBarColor: _bg0,
+            backgroundColor: _bg0,
+            cropFrameColor: _accent,
+            cropGridColor: _accent.withOpacity(0.4),
+            dimmedLayerColor: _bg0.withOpacity(0.85),
+            lockAspectRatio: false,
+          ),
+          IOSUiSettings(
+            title: 'Crop Photo',
+            doneButtonTitle: 'Done',
+            cancelButtonTitle: 'Cancel',
+          ),
+        ],
+      );
+
+      return cropped?.path;
+    } catch (e) {
+      _showMessage('Could not crop that photo.');
+
+      debugPrint('IMAGE CROP ERROR: $e');
+
+      return null;
     }
   }
 
@@ -424,6 +487,8 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
 
       _hasCheckedGrammar = false;
       _grammarIssues = [];
+
+      _detectedLanguage = null;
 
       _inputController.clear();
     });
@@ -794,6 +859,34 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
                                           letterSpacing: 0.6,
                                         ),
                                       ),
+                                      if (isCode &&
+                                          _detectedLanguage != null) ...[
+                                        const SizedBox(width: 8),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: _accent.withOpacity(0.14),
+                                            borderRadius: BorderRadius.circular(
+                                              20,
+                                            ),
+                                            border: Border.all(
+                                              color: _accent.withOpacity(0.35),
+                                            ),
+                                          ),
+                                          child: Text(
+                                            _detectedLanguage!,
+                                            style: _body(
+                                              size: 10.5,
+                                              weight: FontWeight.w700,
+                                              color: _accent,
+                                              letterSpacing: 0.2,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ],
                                   ),
 
